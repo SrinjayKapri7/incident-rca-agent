@@ -44,8 +44,14 @@ def make_pool() -> ConnectionPool:
         os.environ["DATABASE_URL"],
         min_size=1,
         max_size=int(os.getenv("DB_POOL_MAX", "5")),
-        timeout=3,                       # wait at most 3 s for a free connection
-        kwargs={"row_factory": dict_row, "connect_timeout": 3},
+        timeout=1,                       # wait at most 1 s for a free connection
+        kwargs={
+            "row_factory": dict_row,
+            "connect_timeout": 3,
+            # Postgres cancels a query after 1.5 s. Together 2.5 s, less than the caller's 3 s limit,
+            # so a query cannot succeed after the caller has already given up.
+            "options": "-c statement_timeout=1500",
+        },
         open=False,
     )
 

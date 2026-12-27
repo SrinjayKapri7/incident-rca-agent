@@ -3,3 +3,5 @@
 __pycache__/
 .pytest_cache/
 my_note.txt
+.fault.json
+eval/fault_log.jsonl

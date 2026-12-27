@@ -71,7 +71,7 @@ def create_order(body: NewOrder):
             "INSERT INTO orders (id, product_id, qty, total_cents, status) VALUES (%s, %s, %s, %s, 'pending')",
             (order_id, body.product_id, body.qty, total),
         )
-        log.info("order created", extra={"data": {"order_id": order_id}})
+    log.info("order created", extra={"data": {"order_id": order_id}})
 
     # 3. take the stock
     try:
