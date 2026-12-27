@@ -1,0 +1,89 @@
+"""Shared by the 3 services: JSON logs, request id, database pool."""
+import json
+import logging
+import os
+import re
+import sys
+import time
+import uuid
+from contextvars import ContextVar
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+request_id: ContextVar[str] = ContextVar("request_id", default="-")
+SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+log = logging.getLogger("shop")
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, so the logs can be searched by field."""
+
+    def __init__(self, service: str):
+        super().__init__()
+        self.service = service
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)) + f".{int(record.msecs):03d}Z",
+            "level": record.levelname,
+            "service": self.service,
+            "request_id": request_id.get(),
+            "msg": record.getMessage(),
+            **getattr(record, "data", {}),
+        }
+        if record.exc_info:
+            line["error"] = self.formatException(record.exc_info)
+        return json.dumps(line, default=str)
+
+
+def make_pool() -> ConnectionPool:
+    return ConnectionPool(
+        os.environ["DATABASE_URL"],
+        min_size=1,
+        max_size=int(os.getenv("DB_POOL_MAX", "5")),
+        timeout=3,                       # wait at most 3 s for a free connection
+        kwargs={"row_factory": dict_row, "connect_timeout": 3},
+        open=False,
+    )
+
+
+def make_app(service: str, lifespan) -> FastAPI:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter(service))
+    log.handlers = [handler]
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+    app = FastAPI(title=service, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def log_request(request: Request, call_next):
+        # keep the caller's id only if it looks like an id: a header is untrusted text
+        incoming = request.headers.get("x-request-id", "")
+        rid = incoming if SAFE_ID.fullmatch(incoming) else uuid.uuid4().hex
+        request_id.set(rid)
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("unhandled error")
+            response = JSONResponse({"detail": "internal error"}, status_code=500)
+        response.headers["x-request-id"] = rid
+        if request.url.path != "/health":
+            level = logging.ERROR if response.status_code >= 500 else logging.INFO
+            log.log(level, "request", extra={"data": {
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "ms": round((time.perf_counter() - start) * 1000, 1),
+            }})
+        return response
+
+    @app.get("/health")
+    def health():
+        return {"service": service, "status": "ok"}
+
+    return app
