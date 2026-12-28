@@ -35,9 +35,24 @@ def lock_products() -> None:
     psql("BEGIN; LOCK TABLE products IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(600); COMMIT;", background=True)
 
 
+def lock_one_product() -> None:
+    # the same mistake on ONE row: only orders for product 1 wait
+    psql("BEGIN; SELECT id FROM products WHERE id = 1 FOR UPDATE; SELECT pg_sleep(600); COMMIT;", background=True)
+
+
 def unlock_products() -> None:
     psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
          "WHERE application_name = 'stock-report' AND pid <> pg_backend_pid()")
+
+
+def limit_payments_cpu(quota: int) -> None:
+    # CPU time in microseconds per 0.1 s: 5000 = 5% of one core, -1 = no limit
+    docker("update", "--cpu-period", "100000", "--cpu-quota", str(quota), "rca-payments")
+
+
+def deploy_payments(*extra_files: str) -> None:
+    files = [part for name in ("docker-compose.yml", *extra_files) for part in ("-f", str(ROOT / name))]
+    docker("compose", *files, "up", "-d", "--no-deps", "--no-build", "--wait", "payments")
 
 
 # name: (true cause, how to break it, how to repair it)
@@ -62,6 +77,21 @@ FAULTS = {
         lock_products,
         unlock_products,
     ),
+    "row_lock": (
+        "a long transaction locks one row (product 1), so only orders for product 1 fail",
+        lock_one_product,
+        unlock_products,
+    ),
+    "payments_slow": (
+        "the payments container gets only 5% of a CPU core, so charges are slow and a few time out",
+        lambda: limit_payments_cpu(5000),
+        lambda: limit_payments_cpu(-1),
+    ),
+    "bad_deploy": (
+        "a new payments release has the wrong database port (5433), so every charge fails",
+        lambda: deploy_payments("scripts/bad_deploy.yml"),
+        lambda: deploy_payments(),
+    ),
 }
 
 
@@ -74,6 +104,7 @@ def start(name: str) -> None:
         sys.exit(f"already running: {json.loads(ACTIVE.read_text())['fault']}. Run 'stop' first.")
     cause, break_it, _ = FAULTS[name]
     fault = {"fault": name, "true_cause": cause, "started": now()}
+    print(f"starting {name}, this can take up to 30 s ...", flush=True)
     break_it()
     ACTIVE.write_text(json.dumps(fault))
     print(f"started {name}: {cause}")
@@ -84,6 +115,7 @@ def stop() -> None:
         sys.exit("no fault is running")
     fault = json.loads(ACTIVE.read_text())
     _, _, repair = FAULTS[fault["fault"]]
+    print(f"repairing {fault['fault']}, this can take up to 30 s ...", flush=True)
     repair()
     fault["stopped"] = now()
     HISTORY.parent.mkdir(exist_ok=True)

@@ -1,0 +1,5 @@
+# Used by scripts/fault.py: a payments release with a wrong setting (database port 5433 instead of 5432).
+services:
+  payments:
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5433/${POSTGRES_DB}
