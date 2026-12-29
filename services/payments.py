@@ -16,7 +16,7 @@ async def lifespan(_app):
     pool.close()
 
 
-app = make_app("payments", lifespan)
+app = make_app("payments", lifespan, pool)
 
 
 class Charge(BaseModel):

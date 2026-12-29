@@ -46,7 +46,7 @@ async def lifespan(_app):
     cache.close()
 
 
-app = make_app("inventory", lifespan)
+app = make_app("inventory", lifespan, pool)
 
 
 class StockChange(BaseModel):

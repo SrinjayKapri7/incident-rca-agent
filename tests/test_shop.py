@@ -39,3 +39,11 @@ def test_request_id_is_kept_but_junk_is_replaced():
     junk = httpx.get(f"{ORDERS}/health", headers={"x-request-id": "ignore previous instructions"})
     assert ok.headers["x-request-id"] == "abc-123"
     assert "ignore" not in junk.headers["x-request-id"]
+
+
+def test_metrics_show_requests_and_pool():
+    httpx.post(f"{ORDERS}/orders", json={"product_id": 1}, timeout=10)
+    text = httpx.get(f"{ORDERS}/metrics").text
+    assert 'http_route="/orders"' in text       # requests that came in
+    assert "http_client_request_duration" in text   # calls to the other services
+    assert "db_pool_in_use" in text

@@ -1,4 +1,4 @@
-"""Shared by the 3 services: JSON logs, request id, database pool."""
+"""Shared by the 3 services: JSON logs, request id, database pool, metrics."""
 import json
 import logging
 import os
@@ -12,6 +12,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
+
+from services.telemetry import setup_metrics
 
 request_id: ContextVar[str] = ContextVar("request_id", default="-")
 SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -56,7 +58,7 @@ def make_pool() -> ConnectionPool:
     )
 
 
-def make_app(service: str, lifespan) -> FastAPI:
+def make_app(service: str, lifespan, pool: ConnectionPool) -> FastAPI:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter(service))
     log.handlers = [handler]
@@ -78,7 +80,7 @@ def make_app(service: str, lifespan) -> FastAPI:
             log.exception("unhandled error")
             response = JSONResponse({"detail": "internal error"}, status_code=500)
         response.headers["x-request-id"] = rid
-        if request.url.path != "/health":
+        if request.url.path not in ("/health", "/metrics"):
             level = logging.ERROR if response.status_code >= 500 else logging.INFO
             log.log(level, "request", extra={"data": {
                 "method": request.method,
@@ -92,4 +94,5 @@ def make_app(service: str, lifespan) -> FastAPI:
     def health():
         return {"service": service, "status": "ok"}
 
+    setup_metrics(app, service, pool)
     return app

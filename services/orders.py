@@ -24,7 +24,7 @@ async def lifespan(_app):
     payments.close()
 
 
-app = make_app("orders", lifespan)
+app = make_app("orders", lifespan, pool)
 
 
 class NewOrder(BaseModel):
