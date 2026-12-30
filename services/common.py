@@ -1,4 +1,4 @@
-"""Shared by the 3 services: JSON logs, request id, database pool, metrics."""
+"""Shared by the 3 services: JSON logs, request id, database pool, metrics and traces."""
 import json
 import logging
 import os
@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from services.telemetry import setup_metrics
+from services.telemetry import current_trace_id, setup_telemetry
 
 request_id: ContextVar[str] = ContextVar("request_id", default="-")
 SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -33,6 +33,7 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "service": self.service,
             "request_id": request_id.get(),
+            "trace_id": current_trace_id(),
             "msg": record.getMessage(),
             **getattr(record, "data", {}),
         }
@@ -94,5 +95,5 @@ def make_app(service: str, lifespan, pool: ConnectionPool) -> FastAPI:
     def health():
         return {"service": service, "status": "ok"}
 
-    setup_metrics(app, service, pool)
+    setup_telemetry(app, service, pool)
     return app

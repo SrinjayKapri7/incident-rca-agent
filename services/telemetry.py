@@ -1,29 +1,46 @@
-"""Metrics: OpenTelemetry measures inside each service, Prometheus collects them from /metrics."""
+"""OpenTelemetry inside each service: metrics (Prometheus collects them) and traces (sent to Tempo)."""
 import os
 
-# use the stable metric names: http.server.request.duration, in seconds (must be set before the imports below)
-os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http")
+# use the stable names, e.g. http.server.request.duration in seconds (must be set before the imports below)
+os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http,database")
 
 from fastapi import FastAPI, Response
-from opentelemetry import metrics
+from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from psycopg_pool import ConnectionPool
 
 
-def setup_metrics(app: FastAPI, service: str, pool: ConnectionPool) -> None:
-    metrics.set_meter_provider(MeterProvider(
-        resource=Resource.create({"service.name": service}),
-        metric_readers=[PrometheusMetricReader()],
-    ))
+def current_trace_id() -> str:
+    """The id of the trace we are in, for the logs: it connects a log line with its trace in Tempo."""
+    context = trace.get_current_span().get_span_context()
+    return trace.format_trace_id(context.trace_id) if context.is_valid else "-"
 
-    # HTTP metrics without touching the endpoints: count, status and duration of every request
-    FastAPIInstrumentor.instrument_app(app, excluded_urls="/health,/metrics")   # requests that come in
-    HTTPXClientInstrumentor().instrument()                                      # calls to other services
+
+def setup_telemetry(app: FastAPI, service: str, pool: ConnectionPool) -> None:
+    resource = Resource.create({"service.name": service})
+    metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[PrometheusMetricReader()]))
+
+    # traces are sent from a background thread, so a slow or dead Tempo cannot slow down an order
+    tracing = TracerProvider(resource=resource)
+    if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
+        tracing.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+    trace.set_tracer_provider(tracing)
+
+    # metrics + one span for each step, without touching the endpoints
+    FastAPIInstrumentor.instrument_app(          # requests that come in
+        app, excluded_urls="/health,/metrics", exclude_spans=["send", "receive"]
+    )
+    HTTPXClientInstrumentor().instrument()       # calls to other services, passes the trace id on
+    PsycopgInstrumentor().instrument()           # SQL queries (the text with %s, never the values)
 
     # our own metrics: the functions run each time Prometheus asks
     def in_use(_options):

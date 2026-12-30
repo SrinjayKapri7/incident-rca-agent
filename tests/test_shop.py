@@ -1,10 +1,12 @@
 """Tests against the running app: docker compose up -d --build --wait, then uv run pytest"""
+import time
 import uuid
 
 import httpx
 import pytest
 
 ORDERS, INVENTORY, PAYMENTS = (f"http://127.0.0.1:{port}" for port in (8001, 8002, 8003))
+TEMPO = "http://127.0.0.1:3200"
 
 
 @pytest.mark.parametrize("url", [ORDERS, INVENTORY, PAYMENTS])
@@ -47,3 +49,19 @@ def test_metrics_show_requests_and_pool():
     assert 'http_route="/orders"' in text       # requests that came in
     assert "http_client_request_duration" in text   # calls to the other services
     assert "db_pool_in_use" in text
+
+
+def test_one_order_is_one_trace_through_all_services():
+    trace_id = uuid.uuid4().hex
+    headers = {"traceparent": f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"}    # we choose the trace id
+    httpx.post(f"{ORDERS}/orders", json={"product_id": 1}, headers=headers, timeout=10)
+    services = set()
+    for _ in range(30):                      # spans are sent in groups every 5 s
+        r = httpx.get(f"{TEMPO}/api/traces/{trace_id}")
+        if r.status_code == 200:
+            services = {a["value"]["stringValue"] for block in r.json()["batches"]
+                        for a in block["resource"]["attributes"] if a["key"] == "service.name"}
+        if services == {"orders", "inventory", "payments"}:
+            break
+        time.sleep(1)
+    assert services == {"orders", "inventory", "payments"}
