@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from services.telemetry import current_trace_id, setup_telemetry
+from services.telemetry import LokiHandler, current_trace_id, setup_telemetry
 
 request_id: ContextVar[str] = ContextVar("request_id", default="-")
 SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -65,6 +65,12 @@ def make_app(service: str, lifespan, pool: ConnectionPool) -> FastAPI:
     log.handlers = [handler]
     log.setLevel(logging.INFO)
     log.propagate = False
+
+    if os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
+        loki = LokiHandler(service)
+        loki.setFormatter(JsonFormatter(service))
+        log.addHandler(loki)
+        logging.getLogger("uvicorn.error").addHandler(loki)     # start, stop and startup errors
 
     app = FastAPI(title=service, lifespan=lifespan)
 

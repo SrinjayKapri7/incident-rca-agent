@@ -1,4 +1,5 @@
 """Tests against the running app: docker compose up -d --build --wait, then uv run pytest"""
+import json
 import time
 import uuid
 
@@ -7,6 +8,7 @@ import pytest
 
 ORDERS, INVENTORY, PAYMENTS = (f"http://127.0.0.1:{port}" for port in (8001, 8002, 8003))
 TEMPO = "http://127.0.0.1:3200"
+LOKI = "http://127.0.0.1:3100"
 
 
 @pytest.mark.parametrize("url", [ORDERS, INVENTORY, PAYMENTS])
@@ -65,3 +67,20 @@ def test_one_order_is_one_trace_through_all_services():
             break
         time.sleep(1)
     assert services == {"orders", "inventory", "payments"}
+
+
+def test_logs_of_one_order_are_in_loki():
+    trace_id = uuid.uuid4().hex
+    headers = {"traceparent": f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"}
+    httpx.post(f"{ORDERS}/orders", json={"product_id": 1}, headers=headers, timeout=10)
+    query = f'{{service_name=~"orders|inventory|payments"}} | trace_id="{trace_id}"'
+    lines = []
+    for _ in range(30):                      # logs are sent in groups every few seconds
+        r = httpx.get(f"{LOKI}/loki/api/v1/query_range", params={"query": query})
+        r.raise_for_status()
+        lines = [json.loads(text) for stream in r.json()["data"]["result"] for _, text in stream["values"]]
+        if {line["service"] for line in lines} == {"orders", "inventory", "payments"}:
+            break
+        time.sleep(1)
+    assert {line["service"] for line in lines} == {"orders", "inventory", "payments"}
+    assert "order paid" in [line["msg"] for line in lines]
