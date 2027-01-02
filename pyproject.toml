@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.28",
     "langchain-openai>=1.8.11",
     "langgraph>=1.3.6",
+    "mcp>=2",
     "opentelemetry-exporter-otlp-proto-http>=1.46.2",
     "opentelemetry-exporter-prometheus>=0.67b2",
     "opentelemetry-instrumentation-fastapi>=0.67b2",
